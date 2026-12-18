@@ -11,9 +11,9 @@ Client-Addon für Litematica auf Minecraft Java 26.2 und 1.21.11 mit Fabric. Das
 
 ## Nutzung
 
-Das Kachelraster enthält Einträge von TMC Catalogue und TheySix. Über das Suchfeld lassen sich Titel und Kategorien durchsuchen. **Categories** öffnet die Kategorien, die Schaltfläche daneben wechselt die Quelle. Mit den Pfeilen oder dem Mausrad blättert man durch die Ergebnisse.
+Das Kachelraster enthält Einträge von TMC Catalogue, TheySix, MineMev, Abfielder, SchemStudio und BuildSchematics. Über das Suchfeld lassen sich Titel und Kategorien durchsuchen. **Categories** öffnet die Kategorien mit passenden Minecraft-Item-Icons. Die Schaltfläche daneben wechselt die Quelle. Mit den Pfeilen oder dem Mausrad blättert man durch die Ergebnisse.
 
-Eine Kachel öffnet die Detailansicht mit Bild, Version, Raten und Beschreibung. TMCC-Einträge zeigen außerdem verfügbare Angaben zu Schwierigkeit, Eigenschaften und Bauhinweisen. **Download** speichert die Datei in Litematicas Schematic-Ordner. Anschließend lässt sie sich über Litematicas **Load Schematics** laden. **Website** öffnet die Quellseite beziehungsweise bei TheySix die verlinkte Dateiseite.
+Eine Kachel öffnet die Detailansicht mit Bild, Version, Raten und Beschreibung, soweit die Quelle diese Angaben liefert. TMCC-Einträge zeigen außerdem verfügbare Angaben zu Schwierigkeit, Eigenschaften und Bauhinweisen. **Download** speichert verfügbare Litematic-Dateien von TMC Catalogue, TheySix, MineMev und Abfielder in Litematicas Schematic-Ordner. Bei SchemStudio und BuildSchematics führt **Website** zur Quellseite. Dort liegen auch andere Dateiformate und Konvertierungen, für die kein direkter Litematic-Download angeboten wird.
 
 Die Listen werden beim Öffnen online geladen und lokal zwischengespeichert. TMCC-Bilder laden bei Bedarf. Bei TheySix erzeugt die Mod eine Draufsicht aus den Blöcken der verlinkten Litematic-Datei. Diese Vorschaubilder werden zwischengespeichert. Die Darstellung verwendet vereinfachte Farben und ist keine 3D-Ansicht. **Refresh** aktualisiert die Listen. Fehlt eine Datei oder schlägt das Laden fehl, erscheint ein Platzhalter. Die Anbieter können ihre Seitenstruktur oder Downloadbedingungen ändern. Falls ein direkter Download nicht verfügbar ist, kann die verlinkte Seite im Browser geöffnet werden. Vorhandene Dateien werden nicht überschrieben.
 

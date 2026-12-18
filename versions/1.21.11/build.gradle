@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'de.litematiccatalog'
-version = '1.2.0-1.21.11'
+version = '1.3.0-1.21.11'
 base { archivesName = 'litematic-catalog' }
 java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
 
@@ -23,6 +23,8 @@ dependencies {
     modCompileOnly('maven.modrinth:litematica:GonKJCVX') { transitive = false }
     modRuntimeOnly('maven.modrinth:malilib:LqY0Qpks') { transitive = false }
     modRuntimeOnly('maven.modrinth:litematica:GonKJCVX') { transitive = false }
+    implementation('org.jsoup:jsoup:1.21.2') { transitive = false }
+    include('org.jsoup:jsoup:1.21.2') { transitive = false }
     // ImageIO reader for the WebP previews used by TMC Catalogue.
     ['com.twelvemonkeys.imageio:imageio-webp:3.12.0',
      'com.twelvemonkeys.imageio:imageio-core:3.12.0',

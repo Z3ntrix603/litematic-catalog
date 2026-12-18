@@ -19,7 +19,8 @@ public final class CatalogScreen extends GuiBase {
     private static final Path CACHE = FabricLoader.getInstance().getConfigDir().resolve("litematic-catalog");
     private static final CatalogService SERVICE = new CatalogService(CACHE.resolve("cache"));
     private static final PreviewService PREVIEWS = new PreviewService(CACHE.resolve("previews"));
-    private static final String[] SOURCES = {"All", "TMC Catalogue", "TheySix"};
+    private static final String[] SOURCES = {"All", "TMC Catalogue", "TheySix", "MineMev",
+            "Abfielder", "SchemStudio", "BuildSchematics"};
     private static final int TOP = 55, GAP = 7, TILE_HEIGHT = 122;
     private final CatalogTextures textures = new CatalogTextures(PREVIEWS);
     private List<CatalogEntry> entries = List.of(), filtered = List.of();
@@ -80,7 +81,8 @@ public final class CatalogScreen extends GuiBase {
         if (selected != null) {
             int y = getScreenHeight() - 26;
             var download = new ButtonGeneric(12, y, 80, 20, "Download");
-            download.setEnabled(downloading == null);
+            download.setEnabled(downloading == null && !selected.source().equals("SchemStudio")
+                    && !selected.source().equals("BuildSchematics"));
             addButton(download, (b, m) -> download());
             addButton(new ButtonGeneric(97, y, 72, 20, "Website"), (b, m) -> openWebsite());
             addButton(new ButtonGeneric(getScreenWidth() - 72, y, 60, 20, "Back"),
@@ -221,6 +223,7 @@ public final class CatalogScreen extends GuiBase {
             g.fill(x + 1, y + 1, x + w - 1, y + TILE_HEIGHT - 1, hover ? 0xFF303C46 : 0xFF25292D);
             if (categoryMode) {
                 String name = categories.get(index);
+                CategoryIcons.draw(ctx, name, x + 8, y + 23);
                 drawString(ctx, fit(name, w - 16), x + 8, y + 47, COLOR_WHITE);
                 long count = entries.stream().filter(e -> (source == 0 || e.source().equals(SOURCES[source]))
                         && (name.equals("All categories") || types(e).contains(name))).count();
@@ -235,7 +238,8 @@ public final class CatalogScreen extends GuiBase {
             var lines = wrap(title, w - 12);
             for (int j = 0; j < Math.min(2, lines.size()); j++)
                 drawString(ctx, fit(lines.get(j), w - 12), x + 6, y + 81 + j * 10, COLOR_WHITE);
-            drawString(ctx, fit(e.category() + "  |  " + e.source(), w - 12), x + 6, y + 110, 0xFFAAAAAA);
+            CategoryIcons.draw(ctx, e.category(), x + 5, y + 104);
+            drawString(ctx, fit(e.category() + "  |  " + e.source(), w - 31), x + 25, y + 110, 0xFFAAAAAA);
         }
         String count = (categoryMode ? categories.size() + " categories" : filtered.size() + " designs  |  " + category)
                 + "  |  Page " + (page + 1) + "/" + pages();
@@ -273,7 +277,8 @@ public final class CatalogScreen extends GuiBase {
             if (y > height - 75) break;
             drawString(ctx, fit(line, available), x, y, COLOR_WHITE); y += 11;
         }
-        drawString(ctx, fit(selected.category() + "  |  " + selected.source(), available), x, y + 5, 0xFFAAAAAA);
+        CategoryIcons.draw(ctx, selected.category(), x, y + 1);
+        drawString(ctx, fit(selected.category() + "  |  " + selected.source(), available - 20), x + 20, y + 5, 0xFFAAAAAA);
         y += 24;
         if (desc == null || desc.isBlank()) desc = detail != null && !detail.isDone() ? "Loading description..." : "No description available.";
         var lines = new ArrayList<String>();

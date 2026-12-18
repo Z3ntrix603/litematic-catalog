@@ -3,6 +3,8 @@ package de.litematiccatalog.catalog;
 import com.google.gson.*;
 import java.io.*;
 import java.net.URI;
+import java.net.CookieManager;
+import java.net.CookiePolicy;
 import java.net.http.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
@@ -14,7 +16,8 @@ import java.util.zip.GZIPInputStream;
 
 public final class CatalogService {
     private static final HttpClient HTTP = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(15)).followRedirects(HttpClient.Redirect.NORMAL).build();
+            .connectTimeout(Duration.ofSeconds(15)).followRedirects(HttpClient.Redirect.NORMAL)
+            .cookieHandler(new CookieManager(null, CookiePolicy.ACCEPT_ORIGINAL_SERVER)).build();
     private static final ExecutorService WORKERS = Executors.newVirtualThreadPerTaskExecutor();
     private static final Gson JSON = new Gson();
     private static final Pattern CARDS = Pattern.compile("data-cards=\"([^\"]+)\"");
@@ -30,21 +33,27 @@ public final class CatalogService {
     public record Result(List<CatalogEntry> entries, List<String> warnings) {}
 
     public CompletableFuture<Result> load() {
-        var tmc = CompletableFuture.supplyAsync(() -> loadSource("TMC Catalogue"), WORKERS);
-        var six = CompletableFuture.supplyAsync(() -> loadSource("TheySix"), WORKERS);
-        return tmc.thenCombine(six, (a, b) -> {
-            var entries = new ArrayList<>(a.entries()); entries.addAll(b.entries());
-            var warnings = new ArrayList<>(a.warnings()); warnings.addAll(b.warnings());
+        var sources = List.of("TMC Catalogue", "TheySix", "MineMev", "Abfielder", "SchemStudio", "BuildSchematics");
+        var tasks = sources.stream().map(source -> CompletableFuture.supplyAsync(() -> loadSource(source), WORKERS)).toList();
+        return CompletableFuture.allOf(tasks.toArray(CompletableFuture[]::new)).thenApply(unused -> {
+            var entries = new ArrayList<CatalogEntry>();
+            var warnings = new ArrayList<String>();
+            for (var task : tasks) {
+                var result = task.join();
+                entries.addAll(result.entries()); warnings.addAll(result.warnings());
+            }
             return new Result(List.copyOf(entries), List.copyOf(warnings));
         });
     }
 
     private Result loadSource(String source) {
-        Path file = cache.resolve(source.equals("TheySix") ? "theysix.json" : "tmcc.json");
+        Path file = cache.resolve(source.toLowerCase(Locale.ROOT).replaceAll("[^a-z]", "") + ".json");
         try {
-            List<CatalogEntry> entries = source.equals("TheySix")
-                    ? parseTheySix(getText("https://theysix.tech/"))
-                    : parseTmcc(getText("https://tmcc.dev/designs/"));
+            List<CatalogEntry> entries = switch (source) {
+                case "TheySix" -> parseTheySix(getText("https://theysix.tech/"));
+                case "TMC Catalogue" -> parseTmcc(getText("https://tmcc.dev/designs/"));
+                default -> ExternalCatalog.load(source);
+            };
             if (entries.isEmpty()) throw new IOException("Catalogue format changed or empty");
             Files.createDirectories(cache);
             Files.writeString(file, JSON.toJson(entries));
@@ -147,6 +156,31 @@ public final class CatalogService {
 
     static byte[] fetchSchematic(CatalogEntry entry) throws Exception {
         String url = entry.fileUrl();
+        if (entry.source().equals("MineMev")) {
+            String[] parts = entry.id().split("/", 2);
+            JsonArray files = JsonParser.parseString(getText(
+                    "https://www.minemev.com/api/v2/files/" + parts[0] + "/" + parts[1] + "/")).getAsJsonArray();
+            for (JsonElement element : files) {
+                JsonObject f = element.getAsJsonObject();
+                if ("litematic".equalsIgnoreCase(string(f, "file_type"))) {
+                    url = string(f, "file"); break;
+                }
+            }
+        }
+        if (entry.source().equals("Abfielder")) {
+            Matcher links = HREF.matcher(getText(entry.pageUrl()));
+            while (links.find()) {
+                String link = unescape(links.group(1));
+                if (link.contains("ProductDownloadThankYou.php") && !link.contains("convert=")) {
+                    String page = getText(URI.create(entry.pageUrl()).resolve(link).toString());
+                    var download = org.jsoup.Jsoup.parse(page).selectFirst("a#fallbackLink");
+                    if (download != null && download.attr("download").toLowerCase(Locale.ROOT).endsWith(".litematic")) {
+                        url = URI.create("https://abfielder.com").resolve(download.attr("href")).toString();
+                        break;
+                    }
+                }
+            }
+        }
         if (url.isBlank() && entry.source().equals("TMC Catalogue")) {
             String page = getText(entry.pageUrl());
             Matcher links = HREF.matcher(page);
