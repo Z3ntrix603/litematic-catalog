@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "litematic_catalog",
+  "version": "1.2.0",
+  "name": "Litematic Catalog",
+  "description": "Online schematic catalogue for Litematica.",
+  "environment": "client",
+  "mixins": ["litematic_catalog.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "1.21.11",
+    "java": ">=21",
+    "fabric-api": "*",
+    "malilib": ">=0.27.21 <0.28.0",
+    "litematica": ">=0.26.17 <0.27.0"
+  }
+}

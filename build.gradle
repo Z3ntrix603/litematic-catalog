@@ -1,0 +1,43 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version '1.17.21'
+    id 'java'
+}
+
+group = 'de.litematiccatalog'
+version = '1.2.0-26.2'
+base { archivesName = 'litematic-catalog' }
+java { toolchain { languageVersion = JavaLanguageVersion.of(25) } }
+
+repositories {
+    mavenCentral()
+    maven { url = 'https://maven.fabricmc.net/' }
+    maven { url = 'https://api.modrinth.com/maven' }
+}
+
+dependencies {
+    minecraft 'com.mojang:minecraft:26.2'
+    implementation 'net.fabricmc:fabric-loader:0.20.1'
+    implementation 'net.fabricmc.fabric-api:fabric-api:0.161.0+26.2'
+    compileOnly('maven.modrinth:malilib:BnTeF91q') { transitive = false }
+    compileOnly('maven.modrinth:litematica:6SxL1vUL') { transitive = false }
+    runtimeOnly('maven.modrinth:malilib:BnTeF91q') { transitive = false }
+    runtimeOnly('maven.modrinth:litematica:6SxL1vUL') { transitive = false }
+    // ImageIO reader for the WebP previews used by TMC Catalogue.
+    ['com.twelvemonkeys.imageio:imageio-webp:3.12.0',
+     'com.twelvemonkeys.imageio:imageio-core:3.12.0',
+     'com.twelvemonkeys.imageio:imageio-metadata:3.12.0',
+     'com.twelvemonkeys.common:common-lang:3.12.0',
+     'com.twelvemonkeys.common:common-io:3.12.0',
+     'com.twelvemonkeys.common:common-image:3.12.0'].each {
+        implementation(it) { transitive = false }
+        include(it) { transitive = false }
+    }
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.11.4'
+}
+
+tasks.withType(JavaCompile).configureEach { options.release = 25 }
+tasks.withType(Test).configureEach {
+    useJUnitPlatform()
+    if (System.getenv('CATALOG_LIVE_TEST') == '1') environment 'CATALOG_LIVE_TEST', '1'
+}

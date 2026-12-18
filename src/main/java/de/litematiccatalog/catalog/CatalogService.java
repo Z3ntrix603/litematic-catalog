@@ -1,0 +1,226 @@
+package de.litematiccatalog.catalog;
+
+import com.google.gson.*;
+import java.io.*;
+import java.net.URI;
+import java.net.http.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.time.Duration;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.regex.*;
+import java.util.zip.GZIPInputStream;
+
+public final class CatalogService {
+    private static final HttpClient HTTP = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(15)).followRedirects(HttpClient.Redirect.NORMAL).build();
+    private static final ExecutorService WORKERS = Executors.newVirtualThreadPerTaskExecutor();
+    private static final Gson JSON = new Gson();
+    private static final Pattern CARDS = Pattern.compile("data-cards=\"([^\"]+)\"");
+    private static final Pattern FLIGHT = Pattern.compile("<script>self\\.__next_f\\.push\\((.*?)\\)</script>", Pattern.DOTALL);
+    private static final Pattern HREF = Pattern.compile("href=[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE);
+    private static final Pattern MEDIA_BUTTON = Pattern.compile("<a[^>]*href=[\"']([^\"']+)[\"'][^>]*id=[\"']downloadButton[\"']", Pattern.CASE_INSENSITIVE);
+    private static final int TEXT_LIMIT = 12 * 1024 * 1024;
+    private static final int FILE_LIMIT = 128 * 1024 * 1024;
+    private final Path cache;
+
+    public CatalogService(Path cache) { this.cache = cache; }
+
+    public record Result(List<CatalogEntry> entries, List<String> warnings) {}
+
+    public CompletableFuture<Result> load() {
+        var tmc = CompletableFuture.supplyAsync(() -> loadSource("TMC Catalogue"), WORKERS);
+        var six = CompletableFuture.supplyAsync(() -> loadSource("TheySix"), WORKERS);
+        return tmc.thenCombine(six, (a, b) -> {
+            var entries = new ArrayList<>(a.entries()); entries.addAll(b.entries());
+            var warnings = new ArrayList<>(a.warnings()); warnings.addAll(b.warnings());
+            return new Result(List.copyOf(entries), List.copyOf(warnings));
+        });
+    }
+
+    private Result loadSource(String source) {
+        Path file = cache.resolve(source.equals("TheySix") ? "theysix.json" : "tmcc.json");
+        try {
+            List<CatalogEntry> entries = source.equals("TheySix")
+                    ? parseTheySix(getText("https://theysix.tech/"))
+                    : parseTmcc(getText("https://tmcc.dev/designs/"));
+            if (entries.isEmpty()) throw new IOException("Catalogue format changed or empty");
+            Files.createDirectories(cache);
+            Files.writeString(file, JSON.toJson(entries));
+            return new Result(entries, List.of());
+        } catch (Exception e) {
+            try {
+                CatalogEntry[] saved = JSON.fromJson(Files.readString(file), CatalogEntry[].class);
+                if (saved != null && saved.length > 0)
+                    return new Result(List.of(saved), List.of(source + ": cached catalogue"));
+            } catch (Exception ignored) {}
+            return new Result(List.of(), List.of(source + ": unavailable (" + shortError(e) + ")"));
+        }
+    }
+
+    public static List<CatalogEntry> parseTmcc(String html) throws IOException {
+        Matcher m = CARDS.matcher(html);
+        if (!m.find()) throw new IOException("Missing catalogue data");
+        JsonArray cards = JsonParser.parseString(unescape(m.group(1))).getAsJsonArray();
+        var out = new ArrayList<CatalogEntry>();
+        for (JsonElement el : cards) {
+            JsonObject obj = el.getAsJsonObject();
+            String id = string(obj, "id"), title = string(obj, "search");
+            if (!id.matches("[a-z0-9]+") || title.isBlank()) continue;
+            JsonObject facets = obj.has("facets") ? obj.getAsJsonObject("facets") : new JsonObject();
+            String subtitle = arrayText(facets, "design") + " · " + arrayText(facets, "version");
+            title = Character.toUpperCase(title.charAt(0)) + title.substring(1);
+            out.add(new CatalogEntry("TMC Catalogue", id, title, subtitle,
+                    "https://tmcc.dev/designs/" + id + "/", "",
+                    firstArrayText(facets, "design"), "", "",
+                    arrayText(facets, "version"), arrayText(facets, "rate"),
+                    arrayText(facets, "difficulty"), arrayText(facets, "tag")));
+        }
+        return out;
+    }
+
+    public static List<CatalogEntry> parseTheySix(String html) throws IOException {
+        StringBuilder flight = new StringBuilder();
+        Matcher m = FLIGHT.matcher(html);
+        while (m.find()) {
+            JsonArray chunk = JsonParser.parseString(m.group(1)).getAsJsonArray();
+            if (chunk.size() > 1 && chunk.get(1).isJsonPrimitive()) flight.append(chunk.get(1).getAsString());
+        }
+        String marker = "\"initialFarms\":";
+        int start = flight.indexOf(marker);
+        if (start < 0) throw new IOException("Missing farm data");
+        String json = extractArray(flight.toString(), start + marker.length());
+        var out = new ArrayList<CatalogEntry>();
+        for (JsonElement el : JsonParser.parseString(json).getAsJsonArray()) {
+            JsonObject farm = el.getAsJsonObject();
+            String id = string(farm, "id"), title = string(farm, "title");
+            String file = string(farm, "schematicUrl");
+            if (file.isBlank() || !file.toLowerCase(Locale.ROOT).contains(".litematic")) continue;
+            if (title.isBlank() || !id.matches("[0-9]+")) continue;
+            out.add(new CatalogEntry("TheySix", id, title,
+                    string(farm, "farmType") + " · " + string(farm, "version"),
+                    "https://theysix.tech/#farms", file, string(farm, "farmType"),
+                    (string(farm, "description") + "\n\n" + string(farm, "detailedDescription")).strip(),
+                    string(farm, "resolvedThumbnail"), string(farm, "version"),
+                    string(farm, "rates"), "", arrayText(farm, "tags")));
+        }
+        return out;
+    }
+
+    static String extractArray(String text, int start) throws IOException {
+        while (start < text.length() && Character.isWhitespace(text.charAt(start))) start++;
+        if (start == text.length() || text.charAt(start) != '[') throw new IOException("Expected array");
+        int depth = 0; boolean quoted = false, escaped = false;
+        for (int i = start; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (quoted) {
+                if (escaped) escaped = false;
+                else if (c == '\\') escaped = true;
+                else if (c == '"') quoted = false;
+            } else if (c == '"') quoted = true;
+            else if (c == '[') depth++;
+            else if (c == ']' && --depth == 0) return text.substring(start, i + 1);
+        }
+        throw new IOException("Incomplete array");
+    }
+
+    public CompletableFuture<Path> download(CatalogEntry entry, Path directory) {
+        return CompletableFuture.supplyAsync(() -> {
+            try { return downloadFile(entry, directory); }
+            catch (Exception e) { throw new CompletionException(e); }
+        }, WORKERS);
+    }
+
+    private Path downloadFile(CatalogEntry entry, Path directory) throws Exception {
+        byte[] bytes = fetchSchematic(entry);
+        Files.createDirectories(directory);
+        String name = entry.title().replaceAll("[^\\p{L}\\p{N} ._-]", "_").strip();
+        if (name.length() > 100) name = name.substring(0, 100);
+        name = name.replaceAll("[. ]+$", "");
+        if (name.isBlank()) name = "schematic";
+        String prefix = entry.source().equals("TheySix") ? "TheySix" : "TMCC";
+        Path target = directory.resolve(prefix + "_" + entry.id() + "_" + name + ".litematic");
+        Files.write(target, bytes, StandardOpenOption.CREATE_NEW);
+        return target;
+    }
+
+    static byte[] fetchSchematic(CatalogEntry entry) throws Exception {
+        String url = entry.fileUrl();
+        if (url.isBlank() && entry.source().equals("TMC Catalogue")) {
+            String page = getText(entry.pageUrl());
+            Matcher links = HREF.matcher(page);
+            while (links.find()) {
+                String link = unescape(links.group(1));
+                if (link.toLowerCase(Locale.ROOT).contains(".litematic") && link.startsWith("https://")) {
+                    url = link; break;
+                }
+            }
+        }
+        if (url.isBlank()) throw new IOException("No .litematic download on this page");
+        URI uri = URI.create(url);
+        if (uri.getHost() != null && (uri.getHost().equalsIgnoreCase("mediafire.com")
+                || uri.getHost().equalsIgnoreCase("www.mediafire.com"))) {
+            Matcher button = MEDIA_BUTTON.matcher(getText(url));
+            if (!button.find()) throw new IOException("MediaFire requires opening the download page");
+            url = unescape(button.group(1));
+        }
+        byte[] bytes = getBytes(url, FILE_LIMIT);
+        validateLitematic(bytes);
+        return bytes;
+    }
+
+    static void validateLitematic(byte[] bytes) throws IOException {
+        if (bytes.length < 3 || (bytes[0] & 255) != 0x1f || (bytes[1] & 255) != 0x8b)
+            throw new IOException("Download is not a compressed NBT file");
+        try (var gzip = new GZIPInputStream(new ByteArrayInputStream(bytes))) {
+            if (gzip.read() != 10) throw new IOException("Download is not an NBT compound");
+            byte[] buf = new byte[8192]; long total = 0; int n;
+            while ((n = gzip.read(buf)) != -1) {
+                total += n;
+                if (total > 256L * 1024 * 1024) throw new IOException("Uncompressed file is too large");
+            }
+        }
+    }
+
+    static String getText(String url) throws Exception {
+        return new String(getBytes(url, TEXT_LIMIT), StandardCharsets.UTF_8);
+    }
+    static byte[] getBytes(String url, int limit) throws Exception {
+        URI uri = URI.create(url);
+        if (!"https".equalsIgnoreCase(uri.getScheme())) throw new IOException("HTTPS required");
+        var request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(60))
+                .header("User-Agent", "LitematicCatalog/1.0 Minecraft mod").GET().build();
+        var response = HTTP.send(request, HttpResponse.BodyHandlers.ofInputStream());
+        try (InputStream in = response.body()) {
+            if (response.statusCode() != 200) throw new IOException("HTTP " + response.statusCode());
+            byte[] bytes = in.readNBytes(limit + 1);
+            if (bytes.length > limit) throw new IOException("Response too large");
+            return bytes;
+        }
+    }
+    static String unescape(String s) {
+        return s.replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'")
+                .replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+    }
+    private static String string(JsonObject o, String key) {
+        JsonElement v = o.get(key);
+        return v == null || v.isJsonNull() || !v.isJsonPrimitive() ? "" : v.getAsString();
+    }
+    private static String arrayText(JsonObject o, String key) {
+        JsonElement v = o.get(key);
+        if (v == null || !v.isJsonArray()) return "";
+        var parts = new ArrayList<String>();
+        for (JsonElement e : v.getAsJsonArray()) if (e.isJsonPrimitive()) parts.add(e.getAsString());
+        return String.join(", ", parts);
+    }
+    private static String firstArrayText(JsonObject o, String key) {
+        JsonElement v = o.get(key);
+        return v != null && v.isJsonArray() && !v.getAsJsonArray().isEmpty()
+                ? v.getAsJsonArray().get(0).getAsString() : "Other";
+    }
+    public static String shortError(Throwable e) {
+        while (e.getCause() != null) e = e.getCause();
+        return e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+    }
+}

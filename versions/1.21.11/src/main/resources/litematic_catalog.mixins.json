@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "de.litematiccatalog.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": ["MainMenuMixin"],
+  "injectors": { "defaultRequire": 1 }
+}
