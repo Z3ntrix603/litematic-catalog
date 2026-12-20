@@ -22,7 +22,7 @@ final class ExternalCatalog {
     private static List<CatalogEntry> mineMev() throws Exception {
         var result = new LinkedHashMap<String, CatalogEntry>();
         int pages = 1;
-        for (int page = 1; page <= Math.min(pages, 30); page++) {
+        for (int page = 1; page <= pages && page <= 1000; page++) {
             JsonObject data = JsonParser.parseString(CatalogService.getText(
                     "https://www.minemev.com/api/v2/search?search=&pagesize=100&page=" + page)).getAsJsonObject();
             pages = data.get("total_pages").getAsInt();
@@ -39,7 +39,8 @@ final class ExternalCatalog {
                 result.putIfAbsent(key, new CatalogEntry("MineMev", key, title, tag + " · " + version,
                         "https://www.minemev.com/p/" + key + "/", "",
                         tag.isBlank() ? "Other" : tag, value(post, "description"), thumbnail,
-                        version, "", "", joined(post, "tags")));
+                        version, "", "", joined(post, "tags"),
+                        number(post, "downloads"), value(post, "published_at")));
             }
         }
         return List.copyOf(result.values());
@@ -47,7 +48,7 @@ final class ExternalCatalog {
 
     private static List<CatalogEntry> abfielder() throws Exception {
         var result = new LinkedHashMap<String, CatalogEntry>();
-        for (int page = 1; page <= 12; page++) {
+        for (int page = 1; page <= 1000; page++) {
             String url = "https://abfielder.com/Products/BrowseProducts.php?page=" + page
                     + "&sort=trending&game=minecraft&productType=1";
             Document doc;
@@ -71,7 +72,7 @@ final class ExternalCatalog {
 
     private static List<CatalogEntry> schemStudio() throws Exception {
         var result = new LinkedHashMap<String, CatalogEntry>();
-        for (int page = 1; page <= 8; page++) {
+        for (int page = 1; page <= 1000; page++) {
             String url = "https://schemstudio.com/explore/farm" + (page == 1 ? "" : "?page=" + page);
             Document doc;
             try { doc = Jsoup.parse(CatalogService.getText(url), url); }
@@ -98,7 +99,7 @@ final class ExternalCatalog {
 
     private static List<CatalogEntry> buildSchematics() throws Exception {
         var result = new LinkedHashMap<String, CatalogEntry>();
-        for (int page = 1; page <= 20; page++) {
+        for (int page = 1; page <= 1000; page++) {
             String url = "https://buildschematics.com/schematics/farms" + (page == 1 ? "" : "/page/" + page);
             Document doc;
             try { doc = Jsoup.parse(CatalogService.getText(url), url); }
@@ -138,5 +139,8 @@ final class ExternalCatalog {
         var parts = new ArrayList<String>();
         for (JsonElement item : e.getAsJsonArray()) if (item.isJsonPrimitive()) parts.add(item.getAsString());
         return String.join(", ", parts);
+    }
+    private static long number(JsonObject o, String key) {
+        try { return o.get(key).getAsLong(); } catch (Exception e) { return 0; }
     }
 }

@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.*;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
@@ -40,11 +41,13 @@ public final class PreviewService {
     private static final Gson JSON = new Gson();
     private final Path directory;
     private final ConcurrentMap<String, Info> known = new ConcurrentHashMap<>();
+    private final AtomicBoolean cleaned = new AtomicBoolean();
 
     public PreviewService(Path directory) { this.directory = directory; }
 
     public CompletableFuture<Preview> preview(CatalogEntry entry) {
         return CompletableFuture.supplyAsync(() -> {
+            if (cleaned.compareAndSet(false, true)) cleanCache();
             Info info = info(entry, false);
             byte[] image = new byte[0];
             if (entry.source().equals("TheySix")) {
@@ -62,6 +65,25 @@ public final class PreviewService {
             }
             return new Preview(info, image);
         }, NETWORK);
+    }
+
+    private void cleanCache() {
+        try {
+            if (!Files.isDirectory(directory)) return;
+            var files = new ArrayList<Path>();
+            try (var stream = Files.list(directory)) { stream.filter(Files::isRegularFile).forEach(files::add); }
+            files.sort(Comparator.comparingLong((Path p) -> {
+                try { return Files.getLastModifiedTime(p).toMillis(); } catch (IOException e) { return 0L; }
+            }).reversed());
+            long total = 0;
+            long oldest = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(30);
+            for (Path file : files) {
+                long size = Files.size(file);
+                if (Files.getLastModifiedTime(file).toMillis() < oldest || total + size > 200L * 1024 * 1024)
+                    Files.deleteIfExists(file);
+                else total += size;
+            }
+        } catch (IOException ignored) {}
     }
 
     public CompletableFuture<Info> details(CatalogEntry entry) {

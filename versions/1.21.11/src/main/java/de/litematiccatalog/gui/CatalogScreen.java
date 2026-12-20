@@ -1,6 +1,7 @@
 package de.litematiccatalog.gui;
 
 import de.litematiccatalog.catalog.*;
+import de.litematiccatalog.litematica.LitematicaBridge;
 import fi.dy.masa.litematica.data.DataManager;
 import fi.dy.masa.malilib.gui.GuiBase;
 import fi.dy.masa.malilib.gui.GuiTextFieldGeneric;
@@ -17,21 +18,30 @@ import java.util.concurrent.CompletableFuture;
 
 public final class CatalogScreen extends GuiBase {
     private static final Path CACHE = FabricLoader.getInstance().getConfigDir().resolve("litematic-catalog");
-    private static final CatalogService SERVICE = new CatalogService(CACHE.resolve("cache"));
+    private static final CatalogConfig CONFIG = new CatalogConfig(CACHE.resolve("settings.json"));
+    private static final CatalogService SERVICE = new CatalogService(CACHE.resolve("cache"), CONFIG);
     private static final PreviewService PREVIEWS = new PreviewService(CACHE.resolve("previews"));
     private static final String[] SOURCES = {"All", "TMC Catalogue", "TheySix", "MineMev",
-            "Abfielder", "SchemStudio", "BuildSchematics"};
-    private static final int TOP = 55, GAP = 7, TILE_HEIGHT = 122;
+            "Abfielder", "SchemStudio", "BuildSchematics", "Local"};
+    private static final int TOP = 82, GAP = 7, TILE_HEIGHT = 122;
+    private static final String[] TABS = {"Browse", "Favorites", "Downloaded"};
+    private static final String[] SORTS = {"Popular", "Newest", "Downloads"};
     private final CatalogTextures textures = new CatalogTextures(PREVIEWS);
     private List<CatalogEntry> entries = List.of(), filtered = List.of();
     private List<String> categories = List.of();
     private CatalogEntry selected;
     private CompletableFuture<CatalogService.Result> loading;
+    private CompletableFuture<List<CatalogEntry>> localLoading;
+    private List<CatalogEntry> localEntries = List.of();
     private CompletableFuture<PreviewService.Info> detail;
     private CompletableFuture<Path> downloading;
+    private CatalogEntry downloadingEntry;
     private String query = "", categoryQuery = "", category = "All categories";
     private String status = "Loading catalogues...";
-    private int source, page, detailScroll;
+    private int source, page, detailScroll, tab, sort, versionIndex;
+    private List<String> versions = List.of("Any version");
+    private long searchChangedAt;
+    private boolean placeAfterDownload;
     private boolean categoryMode, rebuild, dirty = true;
 
     public CatalogScreen() { title = "Litematic Catalog"; }
@@ -45,7 +55,7 @@ public final class CatalogScreen extends GuiBase {
             search.setValue(categoryMode ? categoryQuery : query);
             addTextField(search, field -> {
                 if (categoryMode) categoryQuery = field.getValue(); else query = field.getValue();
-                page = 0; dirty = true;
+                page = 0; searchChangedAt = System.currentTimeMillis();
                 return true;
             });
         }
@@ -58,6 +68,28 @@ public final class CatalogScreen extends GuiBase {
         if (loading != null) return;
         status = "Loading catalogues...";
         loading = SERVICE.load();
+        Path folder;
+        try {
+            folder = CONFIG.downloadFolder().isBlank() ? DataManager.getSchematicsBaseDirectory()
+                    : Path.of(CONFIG.downloadFolder()).toAbsolutePath().normalize();
+        } catch (Exception e) {
+            folder = DataManager.getSchematicsBaseDirectory();
+            status = "Invalid download folder: " + CatalogService.shortError(e);
+        }
+        Path scanFolder = folder;
+        localLoading = CompletableFuture.supplyAsync(() -> {
+            var files = new ArrayList<CatalogEntry>();
+            try (var stream = java.nio.file.Files.list(scanFolder)) {
+                stream.filter(java.nio.file.Files::isRegularFile).filter(p -> p.getFileName().toString()
+                        .toLowerCase(Locale.ROOT).endsWith(".litematic")).limit(10000).forEach(p -> {
+                    String name = p.getFileName().toString();
+                    files.add(new CatalogEntry("Local", p.toAbsolutePath().toString(),
+                            name.substring(0, name.length() - 10), "Local file", "", "",
+                            "Local", "", "", "", "", "", ""));
+                });
+            } catch (Exception ignored) {}
+            return List.copyOf(files);
+        });
     }
 
     private int columns() { return Math.clamp((getScreenWidth() - 24) / 170, 1, 7); }
@@ -81,10 +113,18 @@ public final class CatalogScreen extends GuiBase {
         if (selected != null) {
             int y = getScreenHeight() - 26;
             var download = new ButtonGeneric(12, y, 80, 20, "Download");
-            download.setEnabled(downloading == null && !selected.source().equals("SchemStudio")
+            download.setEnabled(downloading == null && !selected.source().equals("Local") && !selected.source().equals("SchemStudio")
                     && !selected.source().equals("BuildSchematics"));
             addButton(download, (b, m) -> download());
-            addButton(new ButtonGeneric(97, y, 72, 20, "Website"), (b, m) -> openWebsite());
+            var place = new ButtonGeneric(97, y, 76, 20, "Place now");
+            place.setEnabled(mc.player != null && downloading == null);
+            addButton(place, (b, m) -> placeSelected());
+            var website = new ButtonGeneric(178, y, 72, 20, "Website");
+            website.setEnabled(!selected.source().equals("Local"));
+            addButton(website, (b, m) -> openWebsite());
+            addButton(new ButtonGeneric(255, y, 76, 20,
+                    CONFIG.favorite(selected) ? "Unfavorite" : "Favorite"),
+                    (b, m) -> { CONFIG.toggleFavorite(selected); dirty = true; });
             addButton(new ButtonGeneric(getScreenWidth() - 72, y, 60, 20, "Back"),
                     (b, m) -> { selected = null; detail = null; rebuild = true; });
             return;
@@ -100,24 +140,62 @@ public final class CatalogScreen extends GuiBase {
         addButton(new ButtonGeneric(right - sw - cw - 4, 27, cw, 20, label), (b, m) -> {
             categoryMode = !categoryMode; categoryQuery = ""; page = 0; rebuild = true;
         });
+        int cy = 54, bx = 12;
+        for (int i = 0; i < TABS.length; i++) {
+            final int next = i;
+            addButton(new ButtonGeneric(bx, cy, 72, 20,
+                    (tab == i ? "> " : "") + TABS[i]), (b, m) -> {
+                tab = next; page = 0; dirty = true;
+            });
+            bx += 76;
+        }
+        addButton(new ButtonGeneric(bx, cy, 78, 20, SORTS[sort]), (b, m) -> {
+            sort = (sort + 1) % SORTS.length; page = 0; dirty = true;
+        });
+        bx += 82;
+        String version = versions.get(Math.min(versionIndex, versions.size() - 1));
+        addButton(new ButtonGeneric(bx, cy, 83, 20, fit(version, 75)), (b, m) -> {
+            versionIndex = (versionIndex + 1) % versions.size(); page = 0; dirty = true;
+        });
+        addButton(new ButtonGeneric(getScreenWidth() - 78, cy, 66, 20, "Settings"),
+                (b, m) -> GuiBase.openGui(new CatalogSettingsScreen(CONFIG).setParent(this)));
         String cat = category.equals("All categories") ? "All categories" : category;
         if (!categoryMode) {
             addButton(new ButtonGeneric(12, getScreenHeight() - 26, 24, 20, "<"),
                     (b, m) -> turn(-1));
             addButton(new ButtonGeneric(40, getScreenHeight() - 26, 24, 20, ">"),
                     (b, m) -> turn(1));
-            addButton(new ButtonGeneric(69, getScreenHeight() - 26, 62, 20, "Refresh"), (b, m) -> refresh());
+            addButton(new ButtonGeneric(69, getScreenHeight() - 26, 62, 20, "Refresh"),
+                    (b, m) -> { SERVICE.invalidateCache(); refresh(); });
         } else {
             addButton(new ButtonGeneric(12, getScreenHeight() - 26, 24, 20, "<"), (b, m) -> turn(-1));
             addButton(new ButtonGeneric(40, getScreenHeight() - 26, 24, 20, ">"), (b, m) -> turn(1));
         }
         addButton(new ButtonGeneric(getScreenWidth() - 60, getScreenHeight() - 26, 48, 20, "Back"),
                 (b, m) -> { if (categoryMode) { categoryMode = false; page = 0; rebuild = true; } else onClose(); });
-        filtered = entries.stream().filter(e -> (source == 0 || e.source().equals(SOURCES[source]))
+        List<CatalogEntry> visibleEntries = new ArrayList<>(entries);
+        visibleEntries.addAll(localEntries);
+        versions = new ArrayList<>();
+        versions.add("Any version");
+        visibleEntries.stream().map(CatalogEntry::version).filter(v -> v != null && !v.isBlank())
+                .flatMap(v -> Arrays.stream(v.split(", "))).distinct().sorted().limit(100)
+                .forEach(versions::add);
+        versionIndex = Math.min(versionIndex, versions.size() - 1);
+        String versionFilter = versions.get(versionIndex);
+        Comparator<CatalogEntry> ordering = switch (sort) {
+            case 1 -> Comparator.comparing((CatalogEntry e) -> e.published() == null ? "" : e.published()).reversed();
+            case 2 -> Comparator.comparingLong(CatalogEntry::downloads).reversed();
+            default -> Comparator.comparingLong(CatalogEntry::downloads).reversed();
+        };
+        filtered = visibleEntries.stream().filter(e -> (source == 0 || e.source().equals(SOURCES[source]))
                 && (cat.equals("All categories") || types(e).contains(cat))
-                && (query.isBlank() || e.searchText().contains(query.strip().toLowerCase(Locale.ROOT)))).toList();
+                && (versionFilter.equals("Any version") || (e.version() != null && e.version().contains(versionFilter)))
+                && (tab == 0 || tab == 1 && CONFIG.favorite(e)
+                    || tab == 2 && (e.source().equals("Local") || !CONFIG.downloaded(e).isBlank()))
+                && (query.isBlank() || e.searchText().contains(query.strip().toLowerCase(Locale.ROOT))))
+                .sorted(ordering).toList();
         var counts = new TreeMap<String, Integer>(String.CASE_INSENSITIVE_ORDER);
-        for (var e : entries) if (source == 0 || e.source().equals(SOURCES[source]))
+        for (var e : visibleEntries) if (source == 0 || e.source().equals(SOURCES[source]))
             for (String type : types(e)) counts.merge(type, 1, Integer::sum);
         categories = new ArrayList<>();
         if (categoryQuery.isBlank() || "all categories".contains(categoryQuery.toLowerCase(Locale.ROOT)))
@@ -170,8 +248,29 @@ public final class CatalogScreen extends GuiBase {
     private void download() {
         if (selected == null || downloading != null) return;
         status = "Downloading...";
-        downloading = SERVICE.download(selected, DataManager.getSchematicsBaseDirectory());
+        downloadingEntry = selected;
+        try {
+            Path folder = CONFIG.downloadFolder().isBlank() ? DataManager.getSchematicsBaseDirectory()
+                    : Path.of(CONFIG.downloadFolder()).toAbsolutePath().normalize();
+            downloading = SERVICE.download(selected, folder);
+        } catch (Exception e) {
+            status = "Invalid download folder: " + CatalogService.shortError(e);
+            placeAfterDownload = false;
+        }
         dirty = true;
+    }
+    private void placeSelected() {
+        if (selected == null) return;
+        String saved = selected.source().equals("Local") ? selected.id() : CONFIG.downloaded(selected);
+        if (!saved.isBlank()) {
+            try {
+                LitematicaBridge.loadAndPlace(mc, Path.of(saved));
+                status = "Schematic placed at your position";
+            } catch (Exception e) { status = CatalogService.shortError(e); }
+        } else if (!selected.source().equals("SchemStudio") && !selected.source().equals("BuildSchematics")) {
+            placeAfterDownload = true;
+            download();
+        } else status = "Open Website to download this format";
     }
     private void openWebsite() {
         if (selected == null) return;
@@ -200,6 +299,9 @@ public final class CatalogScreen extends GuiBase {
     }
 
     @Override protected void drawContents(GuiContext ctx, int mx, int my, float delta) {
+        if (searchChangedAt != 0 && System.currentTimeMillis() - searchChangedAt >= 250) {
+            searchChangedAt = 0; dirty = true;
+        }
         if (loading != null && loading.isDone()) {
             try {
                 var result = loading.join(); entries = result.entries();
@@ -207,9 +309,21 @@ public final class CatalogScreen extends GuiBase {
             } catch (Exception e) { status = "Load failed: " + CatalogService.shortError(e); }
             loading = null; dirty = true;
         }
+        if (localLoading != null && localLoading.isDone()) {
+            try { localEntries = localLoading.join(); } catch (Exception ignored) { localEntries = List.of(); }
+            localLoading = null; dirty = true;
+        }
         if (downloading != null && downloading.isDone()) {
-            try { status = "Saved: " + downloading.join().getFileName(); }
-            catch (Exception e) { status = "Download failed: " + CatalogService.shortError(e); }
+            try {
+                Path saved = downloading.join();
+                CONFIG.rememberDownload(downloadingEntry, saved);
+                status = "Saved: " + saved.getFileName();
+                if (placeAfterDownload) {
+                    LitematicaBridge.loadAndPlace(mc, saved);
+                    status = "Downloaded and placed: " + saved.getFileName();
+                }
+            } catch (Exception e) { status = "Download failed: " + CatalogService.shortError(e); }
+            placeAfterDownload = false;
             downloading = null; dirty = true;
         }
         if (rebuild) initGui();
@@ -225,7 +339,8 @@ public final class CatalogScreen extends GuiBase {
                 String name = categories.get(index);
                 CategoryIcons.draw(ctx, name, x + 8, y + 23);
                 drawString(ctx, fit(name, w - 16), x + 8, y + 47, COLOR_WHITE);
-                long count = entries.stream().filter(e -> (source == 0 || e.source().equals(SOURCES[source]))
+                long count = java.util.stream.Stream.concat(entries.stream(), localEntries.stream())
+                        .filter(e -> (source == 0 || e.source().equals(SOURCES[source]))
                         && (name.equals("All categories") || types(e).contains(name))).count();
                 drawString(ctx, count + " designs", x + 8, y + 63, 0xFFAAAAAA);
                 continue;

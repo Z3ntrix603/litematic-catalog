@@ -9,6 +9,7 @@ import java.net.http.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.regex.*;
@@ -26,15 +27,25 @@ public final class CatalogService {
     private static final Pattern MEDIA_BUTTON = Pattern.compile("<a[^>]*href=[\"']([^\"']+)[\"'][^>]*id=[\"']downloadButton[\"']", Pattern.CASE_INSENSITIVE);
     private static final int TEXT_LIMIT = 12 * 1024 * 1024;
     private static final int FILE_LIMIT = 128 * 1024 * 1024;
+    private static final Duration CACHE_TTL = Duration.ofHours(6);
     private final Path cache;
+    private final CatalogConfig config;
 
-    public CatalogService(Path cache) { this.cache = cache; }
+    public CatalogService(Path cache) { this(cache, new CatalogConfig(cache.resolve("settings.json"))); }
+    public CatalogService(Path cache, CatalogConfig config) { this.cache = cache; this.config = config; }
 
     public record Result(List<CatalogEntry> entries, List<String> warnings) {}
 
     public CompletableFuture<Result> load() {
-        var sources = List.of("TMC Catalogue", "TheySix", "MineMev", "Abfielder", "SchemStudio", "BuildSchematics");
-        var tasks = sources.stream().map(source -> CompletableFuture.supplyAsync(() -> loadSource(source), WORKERS)).toList();
+        var providers = List.<SchematicProvider>of(
+                provider("TMC Catalogue", () -> parseTmcc(getText("https://tmcc.dev/designs/"))),
+                provider("TheySix", () -> parseTheySix(getText("https://theysix.tech/"))),
+                provider("MineMev", () -> ExternalCatalog.load("MineMev")),
+                provider("Abfielder", () -> ExternalCatalog.load("Abfielder")),
+                provider("SchemStudio", () -> ExternalCatalog.load("SchemStudio")),
+                provider("BuildSchematics", () -> ExternalCatalog.load("BuildSchematics")));
+        var tasks = providers.stream().filter(p -> config.enabled(p.name()))
+                .map(p -> CompletableFuture.supplyAsync(() -> loadSource(p), WORKERS)).toList();
         return CompletableFuture.allOf(tasks.toArray(CompletableFuture[]::new)).thenApply(unused -> {
             var entries = new ArrayList<CatalogEntry>();
             var warnings = new ArrayList<String>();
@@ -46,17 +57,28 @@ public final class CatalogService {
         });
     }
 
-    private Result loadSource(String source) {
+    private static SchematicProvider provider(String name, Loader loader) {
+        return new SchematicProvider() {
+            public String name() { return name; }
+            public List<CatalogEntry> load() throws Exception { return loader.load(); }
+        };
+    }
+    private interface Loader { List<CatalogEntry> load() throws Exception; }
+
+    private Result loadSource(SchematicProvider provider) {
+        String source = provider.name();
         Path file = cache.resolve(source.toLowerCase(Locale.ROOT).replaceAll("[^a-z]", "") + ".json");
         try {
-            List<CatalogEntry> entries = switch (source) {
-                case "TheySix" -> parseTheySix(getText("https://theysix.tech/"));
-                case "TMC Catalogue" -> parseTmcc(getText("https://tmcc.dev/designs/"));
-                default -> ExternalCatalog.load(source);
-            };
+            if (Files.isRegularFile(file) && Files.getLastModifiedTime(file).toInstant()
+                    .isAfter(Instant.now().minus(CACHE_TTL))) {
+                CatalogEntry[] saved = JSON.fromJson(Files.readString(file), CatalogEntry[].class);
+                if (saved != null && saved.length > 0) return new Result(List.of(saved), List.of());
+            }
+            List<CatalogEntry> entries = provider.load();
             if (entries.isEmpty()) throw new IOException("Catalogue format changed or empty");
             Files.createDirectories(cache);
             Files.writeString(file, JSON.toJson(entries));
+            if (Files.size(file) > 8L * 1024 * 1024) Files.deleteIfExists(file);
             return new Result(entries, List.of());
         } catch (Exception e) {
             try {
@@ -65,6 +87,13 @@ public final class CatalogService {
                     return new Result(List.of(saved), List.of(source + ": cached catalogue"));
             } catch (Exception ignored) {}
             return new Result(List.of(), List.of(source + ": unavailable (" + shortError(e) + ")"));
+        }
+    }
+
+    public void invalidateCache() {
+        for (String source : List.of("TMC Catalogue", "TheySix", "MineMev", "Abfielder", "SchemStudio", "BuildSchematics")) {
+            try { Files.deleteIfExists(cache.resolve(source.toLowerCase(Locale.ROOT).replaceAll("[^a-z]", "") + ".json")); }
+            catch (IOException ignored) {}
         }
     }
 
@@ -112,7 +141,9 @@ public final class CatalogService {
                     "https://theysix.tech/#farms", file, string(farm, "farmType"),
                     (string(farm, "description") + "\n\n" + string(farm, "detailedDescription")).strip(),
                     string(farm, "resolvedThumbnail"), string(farm, "version"),
-                    string(farm, "rates"), "", arrayText(farm, "tags")));
+                    string(farm, "rates"), "", arrayText(farm, "tags"),
+                    longValue(farm, "views"),
+                    string(farm, "date")));
         }
         return out;
     }
@@ -142,15 +173,21 @@ public final class CatalogService {
     }
 
     private Path downloadFile(CatalogEntry entry, Path directory) throws Exception {
-        byte[] bytes = fetchSchematic(entry);
         Files.createDirectories(directory);
         String name = entry.title().replaceAll("[^\\p{L}\\p{N} ._-]", "_").strip();
         if (name.length() > 100) name = name.substring(0, 100);
         name = name.replaceAll("[. ]+$", "");
         if (name.isBlank()) name = "schematic";
-        String prefix = entry.source().equals("TheySix") ? "TheySix" : "TMCC";
-        Path target = directory.resolve(prefix + "_" + entry.id() + "_" + name + ".litematic");
-        Files.write(target, bytes, StandardOpenOption.CREATE_NEW);
+        String prefix = entry.source().replaceAll("[^A-Za-z0-9]", "");
+        String id = entry.id().replaceAll("[^A-Za-z0-9_-]", "_");
+        Path target = directory.resolve(prefix + "_" + id + "_" + name + ".litematic");
+        if (Files.exists(target)) return target;
+        byte[] bytes = fetchSchematic(entry);
+        Path temp = Files.createTempFile(directory, ".catalog-", ".part");
+        try {
+            Files.write(temp, bytes);
+            Files.move(temp, target);
+        } finally { Files.deleteIfExists(temp); }
         return target;
     }
 
@@ -227,7 +264,12 @@ public final class CatalogService {
                 .header("User-Agent", "LitematicCatalog/1.0 Minecraft mod").GET().build();
         var response = HTTP.send(request, HttpResponse.BodyHandlers.ofInputStream());
         try (InputStream in = response.body()) {
-            if (response.statusCode() != 200) throw new IOException("HTTP " + response.statusCode());
+            if (response.statusCode() == 401 || response.statusCode() == 403)
+                throw new IOException("Access denied by " + uri.getHost());
+            if (response.statusCode() == 429)
+                throw new IOException("Rate limit reached at " + uri.getHost() + ". Try again later.");
+            if (response.statusCode() != 200)
+                throw new IOException(uri.getHost() + " returned HTTP " + response.statusCode());
             byte[] bytes = in.readNBytes(limit + 1);
             if (bytes.length > limit) throw new IOException("Response too large");
             return bytes;
@@ -240,6 +282,9 @@ public final class CatalogService {
     private static String string(JsonObject o, String key) {
         JsonElement v = o.get(key);
         return v == null || v.isJsonNull() || !v.isJsonPrimitive() ? "" : v.getAsString();
+    }
+    private static long longValue(JsonObject o, String key) {
+        try { return o.get(key).getAsLong(); } catch (Exception e) { return 0; }
     }
     private static String arrayText(JsonObject o, String key) {
         JsonElement v = o.get(key);
